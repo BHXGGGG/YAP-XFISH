@@ -215,12 +215,27 @@ const trafficStats = computed(() => [
 
 /* ---------------- 当前节点 / 订阅 ---------------- */
 
+const activePool = computed(() =>
+  (store.profile.node_pools as any[]).find((pool) => pool.id === store.profile.selected_pool_id),
+)
+const poolModeActive = computed(() => !!activePool.value && store.profile.mode !== 'direct')
+
 const currentNodeLabel = computed(() => {
   const id = store.status.current_node || store.profile.selected_node
   if (!id) return '—'
   if (store.status.current_node_name) return store.status.current_node_name
   const n = store.profile.nodes.find((x: any) => x.id === id)
   return n?.name || id
+})
+
+const currentNodeSubLabel = computed(() => {
+  const id = store.status.current_node || store.profile.selected_node
+  if (!id) return ''
+  const node = (store.profile.nodes as any[]).find((n) => n.id === id)
+  if (!node) return ''
+  const sid = node.subscription_id
+  if (!sid) return '手动'
+  return ((store.subscriptions as any[]) || []).find((s) => s.id === sid)?.name || '未知订阅'
 })
 
 const activeSub = computed(() => {
@@ -321,6 +336,7 @@ onBeforeUnmount(() => {
         <div class="st-heading">
           <span class="card-title">网络信息</span>
           <span class="st-badge" :class="running ? 'on' : 'off'"><i></i>{{ running ? '运行中' : '已停止' }}</span>
+          <span v-if="poolModeActive && running" class="st-badge pool">节点池模式</span>
         </div>
         <div class="st-actions">
           <button class="ghost-btn" :disabled="!running || exitState === 'loading'" title="重新检测出口 IP" @click="loadExit(true)">↻</button>
@@ -374,9 +390,12 @@ onBeforeUnmount(() => {
           <span class="k">运行时长</span>
           <span class="v mono">{{ fmtUptime(uptimeSecs) }}</span>
         </div>
-        <div class="meta-item">
+        <div class="meta-item meta-item-node">
           <span class="k">当前节点</span>
-          <span class="v ell" :title="currentNodeLabel">{{ currentNodeLabel }}</span>
+          <span class="v node-value">
+            <span class="ell node-name" :title="currentNodeLabel">{{ currentNodeLabel }}</span>
+            <span v-if="currentNodeSubLabel" class="node-sub" :title="'所属订阅：' + currentNodeSubLabel">{{ currentNodeSubLabel }}</span>
+          </span>
         </div>
         <div class="meta-item">
           <span class="k">节点数</span>
@@ -503,6 +522,7 @@ onBeforeUnmount(() => {
 .st-badge i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .st-badge.on  { background: #dcfce7; color: #166534; }
 .st-badge.off { background: #f1f5f9; color: #64748b; }
+.st-badge.pool { background: #eff6ff; color: #1d4ed8; }
 .st-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .ghost-btn {
   width: 30px; height: 30px; padding: 0;
@@ -572,6 +592,10 @@ onBeforeUnmount(() => {
 .meta-item { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .meta-item .k { font-size: 11px; color: var(--muted); }
 .meta-item .v { font-size: 12px; font-weight: 600; color: #374151; }
+.node-value { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.node-name { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.node-sub { flex-shrink: 0; padding: 1px 7px; border-radius: 999px; background: #eff6ff; color: #1d4ed8; font-size: 10px; font-weight: 600; line-height: 1.5; }
+.node-pool-mode { color: #64748b; font-size: 11px; font-weight: 500; }
 
 .power {
   width: 30px; height: 30px; padding: 0;

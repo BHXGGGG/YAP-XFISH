@@ -1,6 +1,10 @@
-YAP-XFISH v0.2.6 —— Windows Mihomo 代理客户端（自包含分发）
+YAP-XFISH v0.2.7 —— Windows Mihomo 代理客户端（自包含分发）
 
 【本版更新】
+- 仪表盘“网络信息”卡片：节点池运行中时在状态旁显示“节点池模式”。
+- “当前节点”右侧显示节点所属订阅名（手动节点显示“手动”）。
+
+【v0.2.6】
 - 节点池创建/编辑支持搜索节点，并显示节点所属订阅与最近一次延迟测试结果。
 - 节点池已选顺序和成员列表同步显示订阅名与延迟结果；未满足创建条件时直接提示原因。
 
@@ -110,5 +114,5 @@ YAP-XFISH v0.2.6 —— Windows Mihomo 代理客户端（自包含分发）
 - TUN 开启：图标左上角亮黄色圆点
 
 【版本】
-- YAP-XFISH v0.2.6
+- YAP-XFISH v0.2.7
 - 本包附带 Mihomo Meta v1.19.34（windows/amd64 compatible；libcronet.dll 供 naive 协议使用）
