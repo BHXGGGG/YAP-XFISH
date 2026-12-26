@@ -44,7 +44,7 @@ Windows 上的 Mihomo 图形客户端：Rust 后端 + 本地 Web 管理面板 + 
 
 **界面模块**（`webui/src/views/`）：仪表盘（含节点搜索、订阅筛选、选择与测速）、节点池、实时连接、订阅管理、路由规则、链式代理、设置、实时日志。侧栏常驻：连接状态 + 当日与 30 天流量。
 
-**已确认能力**：本地代理启停；订阅增删改与定时更新（manual / 30 分钟 / 1 小时 / 6 小时）；节点卡片选中；批量测速（复用运行核心的 Mihomo delay API，核心未运行时创建临时核心）；节点池（保存成员、首选节点和备用顺序，由 Mihomo `fallback` 每 30 秒探测，当前节点超时后自动切换）；规则编辑与预设；模式切换（全局 / 规则 / 直连）；链式代理前置（`dialer-proxy`）；Proxy Provider 订阅更新；系统代理（写 WinINET，退出时关闭）；TUN（DNS 接管可选 native / hijack）；开机启动；检查 GitHub 更新。
+**已确认能力**：本地代理启停；订阅增删改与定时更新（manual / 30 分钟 / 1 小时 / 6 小时）；节点卡片选中；批量测速（复用运行核心的 Mihomo delay API，核心未运行时创建临时核心）；节点池（搜索/选择成员，显示所属订阅与最近一次延迟测试结果；保存成员、首选节点和备用顺序，由 Mihomo `fallback` 每 30 秒探测，当前节点超时后自动切换）；规则编辑与预设；模式切换（全局 / 规则 / 直连）；链式代理前置（`dialer-proxy`）；Proxy Provider 订阅更新；系统代理（写 WinINET，退出时关闭）；TUN（DNS 接管可选 native / hijack）；开机启动；检查 GitHub 更新。
 
 **协议**：HTTP(S) 代理 / SOCKS5 / SS / VMess / VLESS（含 REALITY + utls）/ Trojan / Hysteria2 / TUIC。
 
