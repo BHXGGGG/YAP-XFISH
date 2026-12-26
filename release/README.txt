@@ -1,6 +1,11 @@
-YAP-XFISH v0.2.4 —— Windows Mihomo 代理客户端（自包含分发）
+YAP-XFISH v0.2.5 —— Windows Mihomo 代理客户端（自包含分发）
 
 【本版更新】
+- 新增节点池：组合多个节点并设置首选和备用顺序；Mihomo 每 30 秒探测，首选节点不可用时自动切换。
+- 仪表盘显示节点池当前实际使用的节点；可随时退出节点池切回单节点。
+- 订阅更新、核心重启和启动状态同步节点池实际出口。
+
+【v0.2.4】
 - 修复自动更新下载完成后程序退出，却没有替换文件或重启的问题。
 - 安装脚本输出保存到 data/update/install.log，便于定位安装失败。
 - v0.2.3 及更早版本需要手动更新一次到本版；退出旧版后覆盖程序文件，保留 data 目录。
@@ -123,5 +128,5 @@ YAP-XFISH v0.2.4 —— Windows Mihomo 代理客户端（自包含分发）
 - TUN 开启：图标左上角亮黄色圆点
 
 【版本】
-- YAP-XFISH v0.2.4
+- YAP-XFISH v0.2.5
 - 本包附带 Mihomo Meta v1.19.34（windows/amd64 compatible；libcronet.dll 供 naive 协议使用）

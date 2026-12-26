@@ -43,6 +43,15 @@ const visibleNodes = computed(() => {
   )
 })
 
+const activePool = computed(() =>
+  store.profile.node_pools.find((pool: any) => pool.id === store.profile.selected_pool_id),
+)
+
+function nodeLabel(id: string | null | undefined): string {
+  if (!id) return '—'
+  return store.profile.nodes.find((node: any) => node.id === id)?.name || id
+}
+
 /* ---------- 订阅 tab：≥ 2 个启用订阅时显示，用于按订阅切换节点 ---------- */
 // tab id 取值：
 //   '__all__'           → 全部节点（默认）
@@ -130,8 +139,12 @@ const displayedNodes = computed(() => {
 })
 
 async function sel(id: string) {
-  if (id === store.profile.selected_node) return
-  try { await api.selectNode(id); toast('已选择节点') } catch (e: any) { toast(e.message) }
+  if (id === store.profile.selected_node && !store.profile.selected_pool_id) return
+  const leavingPool = !!store.profile.selected_pool_id
+  try {
+    await api.selectNode(id)
+    toast(leavingPool ? '已退出节点池，改用此节点' : '已选择节点')
+  } catch (e: any) { toast(e.message) }
 }
 async function testAll() {
   // 在 tab 上下文里："测试全部延迟" 实际指「当前 tab 全部节点」。
@@ -260,6 +273,21 @@ watch(() => store.subscriptions?.length ?? 0, (n) => {
       @navigate="(tab: string) => emit('navigate', tab)"
     />
 
+    <div v-if="activePool" class="pool-state" role="status">
+      <div class="pool-state-copy">
+        <strong>节点池：{{ activePool.name }}</strong>
+        <span>
+          首选 {{ nodeLabel(activePool.preferred_node_id) }} ·
+          {{ store.profile.mode === 'direct'
+            ? '当前为直连模式，节点池暂不参与转发'
+            : store.status.running
+              ? `当前使用 ${store.status.current_node_name || '正在读取…'}`
+              : '代理核心启动后自动切换' }}
+        </span>
+      </div>
+      <button class="quiet" @click="emit('navigate', 'node-pools')">管理节点池</button>
+    </div>
+
     <!-- 节点区：标题 + 搜索框 + 两按钮 同一行 -->
     <div class="section-head">
       <h3 style="margin:0">节点</h3>
@@ -304,9 +332,11 @@ watch(() => store.subscriptions?.length ?? 0, (n) => {
         v-for="n in displayedNodes"
         :key="n.id"
         class="node-card"
-        :class="{ sel: n.id === store.profile.selected_node, testing: n.testing }"
+        :class="{ sel: store.profile.selected_pool_id && store.profile.mode !== 'direct' ? n.id === store.status.current_node : n.id === store.profile.selected_node, testing: n.testing }"
         role="button" tabindex="0"
-        :title="n.id === store.profile.selected_node ? '当前节点' : '点击选择此节点'"
+        :title="store.profile.selected_pool_id && store.profile.mode !== 'direct'
+          ? n.id === store.status.current_node ? '节点池当前使用节点' : '点击后退出节点池并选择此节点'
+          : n.id === store.profile.selected_node ? '当前节点' : '点击选择此节点'"
         @click="sel(n.id)"
         @keydown.enter.prevent="sel(n.id)"
         @keydown.space.prevent="sel(n.id)"
@@ -368,6 +398,11 @@ watch(() => store.subscriptions?.length ?? 0, (n) => {
 .mode-buttons { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
 .mode-buttons button { padding: 5px 14px; border: 0; border-radius: 6px; font-size: 12px; }
 .mode-buttons button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.pool-state { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 12px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.pool-state-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pool-state-copy strong { font-size: 12px; }
+.pool-state-copy span { color: #6b7280; font-size: 11px; }
+.pool-state button { flex-shrink: 0; padding: 5px 10px; }
 
 .section-head {
   display: flex; align-items: center;

@@ -152,17 +152,18 @@ async fn auto_start_local_proxy(state: &Arc<AppState>) -> Result<()> {
         ),
     );
     state.core.start(&p, &cfg).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let current_node = state.active_node_id(&p, true).await;
     {
         let mut st = state.status.write().await;
         st.running = true;
         st.mode = p.mode;
-        st.current_node = p.selected_node.clone();
+        st.current_node = current_node.clone();
     }
     state.reset_traffic().await;
     state.emit(app::AppEvent::Status {
         running: true,
         mode: p.mode,
-        current_node: p.selected_node.clone(),
+        current_node,
     });
     state.log_with("core", "info", "本地代理已随程序启动");
     println!("[proxy] 本地代理已启动");

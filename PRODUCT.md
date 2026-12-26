@@ -42,9 +42,9 @@ Windows 上的 Mihomo 图形客户端：Rust 后端 + 本地 Web 管理面板 + 
 
 ## Capabilities and Constraints
 
-**界面模块**（`webui/src/views/`）：仪表盘、订阅管理、路由规则、链式代理、设置、实时日志。侧栏常驻：连接状态 + 当日与 30 天流量。
+**界面模块**（`webui/src/views/`）：仪表盘（含节点搜索、订阅筛选、选择与测速）、节点池、实时连接、订阅管理、路由规则、链式代理、设置、实时日志。侧栏常驻：连接状态 + 当日与 30 天流量。
 
-**已确认能力**：本地代理启停；订阅增删改与定时更新（manual / 30 分钟 / 1 小时 / 6 小时）；节点卡片选中；批量测速（复用运行核心的 Mihomo delay API，核心未运行时创建临时核心）；规则编辑与预设；模式切换（全局 / 规则 / 直连）；链式代理前置（`dialer-proxy`）；Proxy Provider 订阅更新；系统代理（写 WinINET，退出时关闭）；TUN（DNS 接管可选 native / hijack）；开机启动；检查 GitHub 更新。
+**已确认能力**：本地代理启停；订阅增删改与定时更新（manual / 30 分钟 / 1 小时 / 6 小时）；节点卡片选中；批量测速（复用运行核心的 Mihomo delay API，核心未运行时创建临时核心）；节点池（保存成员、首选节点和备用顺序，由 Mihomo `fallback` 每 30 秒探测，当前节点超时后自动切换）；规则编辑与预设；模式切换（全局 / 规则 / 直连）；链式代理前置（`dialer-proxy`）；Proxy Provider 订阅更新；系统代理（写 WinINET，退出时关闭）；TUN（DNS 接管可选 native / hijack）；开机启动；检查 GitHub 更新。
 
 **协议**：HTTP(S) 代理 / SOCKS5 / SS / VMess / VLESS（含 REALITY + utls）/ Trojan / Hysteria2 / TUIC。
 
@@ -55,9 +55,9 @@ Windows 上的 Mihomo 图形客户端：Rust 后端 + 本地 Web 管理面板 + 
 - 前端是 Vue 3 + Vite + TypeScript，**无 UI 框架、无前端路由、无状态库**。视图切换靠 `App.vue` 里的 `<component :is>`，状态是手写的 `store.ts`，样式是 `style.css` 里的 CSS 变量加各视图的 `<style scoped>`。
 - 构建产物由 `rust-embed` 打进 exe。改前端必须 `vite build` 再 `cargo build` 才能生效；**不能引入需要额外构建步骤或运行时依赖的方案**。
 - 后端是 Axum，提供 REST + WebSocket，前端所有请求同源发往 `127.0.0.1:<web_port>`。
-- 无前端测试套件。README 明确项目以端到端 ad-hoc 验证为主。
+- 前端有少量 Node 测试（`cd webui && npm test`），覆盖测速状态、WebSocket 流量事件和代理链逻辑；没有浏览器端到端测试。README 将整体验证方式说明为端到端 ad-hoc 为主。
 
-**已知缺口**：`webui/src/views/Profiles.vue`（节点管理，195 行）存在但未挂到侧栏 tab；`webui/vite.config.ts` 没有配 API proxy，开发态跑 `vite dev` 拿不到 `/api/*` 数据，需要连带启动 Rust 后端。
+**开发限制**：`webui/vite.config.ts` 没有配置 API proxy，开发态运行 `vite dev` 时需要同时启动 Rust 后端才能访问 `/api/*`。单节点选择、搜索、筛选和测速位于仪表盘；节点池成员与故障切换顺序在节点池页管理。
 
 ## Brand Commitments
 

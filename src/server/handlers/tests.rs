@@ -33,6 +33,117 @@ fn state(profile: AppProfile, binary: Option<PathBuf>) -> Arc<AppState> {
 }
 
 #[tokio::test]
+async fn node_pools_persist_preference_and_switch_back_to_a_direct_node() {
+    let state = state(
+        AppProfile {
+            nodes: ["a", "b", "c"]
+                .into_iter()
+                .map(|id| Node {
+                    id: id.into(),
+                    name: format!("Node {id}"),
+                    kind: "http".into(),
+                    server: "127.0.0.1".into(),
+                    port: 8080,
+                    ..Default::default()
+                })
+                .collect(),
+            selected_node: Some("a".into()),
+            ..Default::default()
+        },
+        None,
+    );
+
+    let Json(pool) = create_node_pool(
+        State(state.clone()),
+        Json(NodePoolReq {
+            name: "Daily routes".into(),
+            node_ids: vec!["a".into(), "b".into(), "c".into()],
+            preferred_node_id: "b".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pool.preferred_node_id, "b");
+    let saved = manager::load_profile(&state.data_dir).unwrap();
+    assert_eq!(saved.node_pools.len(), 1);
+    assert_eq!(saved.node_pools[0].id, pool.id);
+
+    let _ = select_node_pool(State(state.clone()), Path(pool.id.clone()))
+        .await
+        .unwrap();
+    let selected = state.visible_profile().await;
+    assert_eq!(selected.selected_pool_id.as_deref(), Some(pool.id.as_str()));
+    assert_eq!(selected.selected_node.as_deref(), Some("b"));
+    assert_eq!(mihomo::selected_proxy(&selected), mihomo::node_pool_group(&pool.id));
+
+    let _ = update_node_pool(
+        State(state.clone()),
+        Path(pool.id.clone()),
+        Json(NodePoolReq {
+            name: "Daily routes".into(),
+            node_ids: vec!["b".into(), "c".into()],
+            preferred_node_id: "c".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    let updated = state.visible_profile().await;
+    assert_eq!(updated.selected_node.as_deref(), Some("c"));
+    assert_eq!(updated.node_pools[0].node_ids, ["b", "c"]);
+
+    let _ = select_node(State(state.clone()), Json(SelectReq { node_id: "a".into() }))
+        .await
+        .unwrap();
+    assert!(state.visible_profile().await.selected_pool_id.is_none());
+    let _ = select_node_pool(State(state.clone()), Path(pool.id.clone()))
+        .await
+        .unwrap();
+    let _ = delete_node_pool(State(state.clone()), Path(pool.id))
+        .await
+        .unwrap();
+    let final_profile = manager::load_profile(&state.data_dir).unwrap();
+    assert!(final_profile.node_pools.is_empty());
+    assert!(final_profile.selected_pool_id.is_none());
+    std::fs::remove_dir_all(&state.data_dir).unwrap();
+}
+
+#[tokio::test]
+async fn node_pools_reject_unknown_and_duplicate_members_without_saving() {
+    let state = state(
+        AppProfile {
+            nodes: ["a", "b"]
+                .into_iter()
+                .map(|id| Node {
+                    id: id.into(),
+                    name: id.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        },
+        None,
+    );
+    for node_ids in [
+        vec!["a".into()],
+        vec!["a".into(), "missing".into()],
+        vec!["a".into(), "a".into()],
+    ] {
+        assert!(create_node_pool(
+            State(state.clone()),
+            Json(NodePoolReq {
+                name: "invalid".into(),
+                node_ids,
+                preferred_node_id: "a".into(),
+            }),
+        )
+        .await
+        .is_err());
+    }
+    assert!(manager::load_profile(&state.data_dir).unwrap().node_pools.is_empty());
+    std::fs::remove_dir_all(&state.data_dir).unwrap();
+}
+
+#[tokio::test]
 async fn imported_detours_are_visible_and_clearing_survives_subscription_refresh() {
     for (list, name, port, detour) in [
         ("proxies", "name", "port", "dialer-proxy"),

@@ -4,6 +4,7 @@ import { store, toast, updateProfile } from './store'
 import { api } from './api'
 import { connectWs } from './ws'
 import Dashboard from './views/Dashboard.vue'
+import NodePools from './views/NodePools.vue'
 import Subscriptions from './views/Subscriptions.vue'
 import Rules from './views/Rules.vue'
 import Chain from './views/Chain.vue'
@@ -13,6 +14,7 @@ import Connections from './views/Connections.vue'
 
 const tabs = [
   { key: 'dashboard', label: '仪表盘', icon: '▦' },
+  { key: 'node-pools', label: '节点池', icon: '⟳' },
   { key: 'connections', label: '实时连接', icon: '⇅' },
   { key: 'subscriptions', label: '订阅', icon: '↻' },
   { key: 'rules', label: '规则', icon: '⚑' },
@@ -22,6 +24,7 @@ const tabs = [
 ]
 const views: Record<string, any> = {
   dashboard: Dashboard,
+  'node-pools': NodePools,
   connections: Connections,
   subscriptions: Subscriptions,
   rules: Rules,

@@ -213,10 +213,11 @@ async fn update_subscription_inner(state: &AppState, id: &str) -> AppResult<()> 
                 }
             };
             record(state, &sub_id, UpdateStatus::Success, cnt, "更新成功").await;
+            let current_node = state.active_node_id(&profile_now, running).await;
             {
                 let mut status = state.status.write().await;
                 status.mode = profile_now.mode;
-                status.current_node = profile_now.selected_node.clone();
+                status.current_node = current_node;
                 state.emit(AppEvent::Status {
                     running: status.running,
                     mode: status.mode,

@@ -5,7 +5,7 @@ use axum::{
 use std::sync::Arc;
 
 use crate::app::{gen_id, AppConfig, AppEvent, AppState};
-use crate::config::model::{AppProfile, ProxyMode, RouteRule};
+use crate::config::model::{AppProfile, NodePool, ProxyMode, RouteRule};
 use crate::error::{AppError, AppResult};
 use crate::subscription::model::{Subscription, UpdateInterval, UpdateStatus};
 
@@ -91,6 +91,172 @@ pub async fn get_profile(State(state): State<Arc<AppState>>) -> AppResult<Json<A
 }
 
 #[derive(serde::Deserialize)]
+pub struct NodePoolReq {
+    pub name: String,
+    pub node_ids: Vec<String>,
+    pub preferred_node_id: String,
+}
+
+pub async fn create_node_pool(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<NodePoolReq>,
+) -> AppResult<Json<NodePool>> {
+    let _mutation = state.mutation.lock().await;
+    let mut profile = state.profile.read().await.clone();
+    let visible = state.visible_profile().await;
+    let pool = validate_node_pool(&profile, &visible.nodes, &req, None)?;
+    let pool = NodePool { id: gen_id(), ..pool };
+    profile.node_pools.push(pool.clone());
+    commit_profile_snapshot(&state, profile).await?;
+    Ok(Json(pool))
+}
+
+pub async fn update_node_pool(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<NodePoolReq>,
+) -> AppResult<Json<NodePool>> {
+    let _mutation = state.mutation.lock().await;
+    let mut profile = state.profile.read().await.clone();
+    let index = profile
+        .node_pools
+        .iter()
+        .position(|pool| pool.id == id)
+        .ok_or_else(|| AppError(anyhow::anyhow!("节点池不存在: {id}")))?;
+    let visible = state.visible_profile().await;
+    let mut pool = validate_node_pool(&profile, &visible.nodes, &req, Some(&id))?;
+    pool.id = id;
+    if profile.selected_pool_id.as_deref() == Some(pool.id.as_str()) {
+        profile.selected_node = Some(pool.preferred_node_id.clone());
+    }
+    profile.node_pools[index] = pool.clone();
+    commit_profile_snapshot(&state, profile).await?;
+    Ok(Json(pool))
+}
+
+pub async fn delete_node_pool(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _mutation = state.mutation.lock().await;
+    let mut profile = state.profile.read().await.clone();
+    let before = profile.node_pools.len();
+    profile.node_pools.retain(|pool| pool.id != id);
+    if profile.node_pools.len() == before {
+        return Err(AppError(anyhow::anyhow!("节点池不存在: {id}")));
+    }
+    if profile.selected_pool_id.as_deref() == Some(id.as_str()) {
+        profile.selected_pool_id = None;
+    }
+    commit_profile_snapshot(&state, profile).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn select_node_pool(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _mutation = state.mutation.lock().await;
+    let mut profile = state.profile.read().await.clone();
+    let pool = state
+        .visible_profile()
+        .await
+        .node_pools
+        .into_iter()
+        .find(|pool| pool.id == id)
+        .ok_or_else(|| AppError(anyhow::anyhow!("节点池不存在或可用节点不足: {id}")))?;
+    profile.selected_pool_id = Some(id.clone());
+    profile.selected_node = Some(pool.preferred_node_id);
+    commit_profile_snapshot(&state, profile).await?;
+    state.log("info", format!("已启用节点池: {}", pool.name));
+    Ok(Json(serde_json::json!({ "ok": true, "id": id })))
+}
+
+fn validate_node_pool(
+    profile: &AppProfile,
+    visible_nodes: &[crate::config::model::Node],
+    req: &NodePoolReq,
+    editing_id: Option<&str>,
+) -> AppResult<NodePool> {
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err(AppError(anyhow::anyhow!("节点池名称必须为 1–60 个字符")));
+    }
+    if profile.node_pools.iter().any(|pool| {
+        Some(pool.id.as_str()) != editing_id && pool.name.eq_ignore_ascii_case(name)
+    }) {
+        return Err(AppError(anyhow::anyhow!("节点池名称已存在: {name}")));
+    }
+    if req.node_ids.len() < 2 {
+        return Err(AppError(anyhow::anyhow!("节点池至少需要两个节点")));
+    }
+    let mut unique = std::collections::HashSet::with_capacity(req.node_ids.len());
+    for id in &req.node_ids {
+        if !unique.insert(id) {
+            return Err(AppError(anyhow::anyhow!("节点池包含重复节点: {id}")));
+        }
+        if !visible_nodes.iter().any(|node| node.id == *id) {
+            return Err(AppError(anyhow::anyhow!("节点不存在或所属订阅未启用: {id}")));
+        }
+    }
+    if !unique.contains(&req.preferred_node_id) {
+        return Err(AppError(anyhow::anyhow!("首选节点必须属于该节点池")));
+    }
+    Ok(NodePool {
+        id: String::new(),
+        name: name.to_string(),
+        node_ids: req.node_ids.clone(),
+        preferred_node_id: req.preferred_node_id.clone(),
+    })
+}
+
+async fn commit_profile_snapshot(state: &Arc<AppState>, next: AppProfile) -> AppResult<()> {
+    let previous = state.profile.read().await.clone();
+    crate::config::manager::save_profile(&state.data_dir, &next)?;
+    *state.profile.write().await = next;
+
+    let visible = state.visible_profile().await;
+    let cfg = state.config.read().await.clone();
+    let running = state.core.is_running().await;
+    let apply = if running {
+        state.core.reload_safe(&visible, &cfg).await
+    } else {
+        state.core.write_config_only(&visible, &cfg).await
+    };
+    if let Err(error) = apply {
+        *state.profile.write().await = previous.clone();
+        crate::config::manager::save_profile(&state.data_dir, &previous)?;
+        let restored = state.visible_profile().await;
+        let restore = if running {
+            state.core.reload_safe(&restored, &cfg).await
+        } else {
+            state.core.write_config_only(&restored, &cfg).await
+        };
+        if let Err(restore_error) = restore {
+            return Err(AppError(anyhow::anyhow!(
+                "应用节点池变更失败: {error}；恢复旧配置失败: {restore_error}"
+            )));
+        }
+        return Err(AppError(anyhow::anyhow!("应用节点池变更失败: {error}")));
+    }
+
+    let current_node = state.active_node_id(&visible, running).await;
+    {
+        let mut status = state.status.write().await;
+        status.mode = visible.mode;
+        status.current_node = current_node.clone();
+        status.running = running;
+        state.emit(AppEvent::Status {
+            running,
+            mode: status.mode,
+            current_node,
+        });
+    }
+    state.broadcast_profile().await;
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
 pub struct SelectReq {
     pub node_id: String,
 }
@@ -112,14 +278,15 @@ pub async fn select_node(
             .find(|n| n.id == req.node_id)
             .map(|n| n.name.clone())
             .unwrap_or_default();
-        let prev = p.selected_node.clone();
+        let prev = (p.selected_node.clone(), p.selected_pool_id.clone());
         p.selected_node = Some(req.node_id.clone());
+        p.selected_pool_id = None;
         crate::config::manager::save_profile(&state.data_dir, &p)?;
         state.log(
             "info",
             format!(
                 "切换节点: {} -> {} ({})",
-                prev.as_deref().unwrap_or("无"),
+                prev.0.as_deref().unwrap_or("无"),
                 req.node_id,
                 node_name
             ),
@@ -130,7 +297,8 @@ pub async fn select_node(
         let cfg = state.config.read().await.clone();
         if let Err(error) = state.core.select_node(&req.node_id, &cfg).await {
             let mut p = state.profile.write().await;
-            p.selected_node = previous.clone();
+            p.selected_node = previous.0.clone();
+            p.selected_pool_id = previous.1.clone();
             let _ = crate::config::manager::save_profile(&state.data_dir, &p);
             return Err(AppError(anyhow::anyhow!("切换 Mihomo 节点失败: {error}")));
         }
@@ -243,12 +411,20 @@ pub async fn set_mode(
         crate::config::manager::save_profile(&state.data_dir, &profile)?;
         return Err(AppError(anyhow::anyhow!("切换 Mihomo 模式失败: {error}")));
     }
+    let visible = state.visible_profile().await;
+    let running = state.core.is_running().await;
+    let current_node = if mode == ProxyMode::Direct {
+        visible.selected_node.clone()
+    } else {
+        state.active_node_id(&visible, running).await
+    };
     let mut status = state.status.write().await;
     status.mode = mode;
+    status.current_node = current_node.clone();
     state.emit(AppEvent::Status {
         running: status.running,
         mode,
-        current_node: status.current_node.clone(),
+        current_node,
     });
     drop(status);
     state.broadcast_profile().await;
@@ -278,17 +454,18 @@ pub async fn core_start(State(state): State<Arc<AppState>>) -> AppResult<Json<se
     );
     match state.core.start(&p, &cfg).await {
         Ok(_) => {
+            let current_node = state.active_node_id(&p, true).await;
             {
                 let mut st = state.status.write().await;
                 st.running = true;
                 st.mode = p.mode;
-                st.current_node = p.selected_node.clone();
+                st.current_node = current_node.clone();
             }
             // 上下行累计跨 start/stop/restart 保留（poller 按 core 增量累加）
             state.emit(AppEvent::Status {
                 running: true,
                 mode: p.mode,
-                current_node: p.selected_node.clone(),
+                current_node,
             });
             state.log_with("core", "info", "Mihomo 核心已启动");
             Ok(Json(serde_json::json!({ "ok": true })))
@@ -330,18 +507,20 @@ pub async fn core_restart(
 ) -> AppResult<Json<serde_json::Value>> {
     let _mutation = state.mutation.lock().await;
     let p = state.visible_profile().await;
-    let cfg = state.config.read().await;
+    let cfg = state.config.read().await.clone();
     state.log_with("core", "info", "正在重启核心…");
     state.core.restart(&p, &cfg).await?;
+    let current_node = state.active_node_id(&p, true).await;
     {
         let mut st = state.status.write().await;
         st.running = true;
+        st.current_node = current_node.clone();
     }
     // 上下行累计跨 restart 保留
     state.emit(AppEvent::Status {
         running: true,
         mode: p.mode,
-        current_node: p.selected_node.clone(),
+        current_node,
     });
     state.log_with("core", "info", "Mihomo 核心已重启");
     Ok(Json(serde_json::json!({ "ok": true })))

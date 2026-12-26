@@ -144,6 +144,15 @@ impl MihomoApi {
         .await
     }
 
+    pub async fn proxy_now(&self, group: &str) -> Result<String> {
+        self.get_json(&format!("/proxies/{}", encode_path_segment(group)))
+            .await?
+            .get("now")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("Mihomo 代理组缺少当前节点: {group}"))
+    }
+
     pub async fn update_provider(&self, name: &str) -> Result<()> {
         self.put(&format!(
             "/providers/proxies/{}",

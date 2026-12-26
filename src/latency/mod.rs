@@ -15,10 +15,11 @@ const MAX_CONCURRENCY: usize = 200;
 
 pub fn start_selected_node_monitor(state: Arc<AppState>) {
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tick.tick().await;
         let mut last_node = None;
+        let mut last_direct_probe = Instant::now();
 
         loop {
             tick.tick().await;
@@ -27,6 +28,30 @@ pub fn start_selected_node_monitor(state: Arc<AppState>) {
                 continue;
             }
 
+            let profile = state.visible_profile().await;
+            if profile.selected_pool_id.is_some() {
+                if profile.mode == crate::config::model::ProxyMode::Direct {
+                    continue;
+                }
+                let cfg = state.config.read().await.clone();
+                if let Ok(current_node) = state.core.active_pool_node(&profile, &cfg).await {
+                    let mut status = state.status.write().await;
+                    if status.current_node != current_node {
+                        status.current_node = current_node.clone();
+                        state.emit(AppEvent::Status {
+                            running: status.running,
+                            mode: status.mode,
+                            current_node,
+                        });
+                    }
+                }
+                continue;
+            }
+
+            if last_direct_probe.elapsed() < Duration::from_secs(60) {
+                continue;
+            }
+            last_direct_probe = Instant::now();
             if let Some(result) = probe_selected_node(&state).await {
                 publish_selected_node_result(&state, &mut last_node, Some(result));
             }

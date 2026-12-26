@@ -355,6 +355,21 @@ pub async fn broadcast_profile(&self) {
         self.emit(AppEvent::Profile { profile: p });
     }
 
+    /// Resolve the current member of the selected fallback pool, or the
+    /// ordinary selected node when no pool is active.
+    pub async fn active_node_id(&self, profile: &AppProfile, running: bool) -> Option<String> {
+        if running
+            && profile.mode != crate::config::model::ProxyMode::Direct
+            && profile.selected_pool_id.is_some()
+        {
+            let cfg = self.config.read().await.clone();
+            if let Ok(Some(id)) = self.core.active_pool_node(profile, &cfg).await {
+                return Some(id);
+            }
+        }
+        profile.selected_node.clone()
+    }
+
     /// 返回仅含「启用订阅的节点 + 手动节点（无 subscription_id）」的 profile。
     /// 停用订阅的节点被排除出渲染与节点列表，但其数据保留在持久化 profile 中，
     /// 重新启用订阅（或重新更新）即可恢复。若当前选中节点属于停用订阅，则回退到
@@ -376,6 +391,26 @@ pub async fn broadcast_profile(&self) {
             if let Some(target) = crate::config::mihomo::detour_target(node, &p.nodes) {
                 node.detour = Some(target.id.clone());
             }
+        }
+        let visible_ids: std::collections::HashSet<String> =
+            vis.nodes.iter().map(|node| node.id.clone()).collect();
+        for pool in &mut vis.node_pools {
+            pool.node_ids.retain(|id| visible_ids.contains(id));
+            if !pool.node_ids.iter().any(|id| id == &pool.preferred_node_id) {
+                if let Some(first) = pool.node_ids.first() {
+                    pool.preferred_node_id = first.clone();
+                }
+            }
+        }
+        vis.node_pools.retain(|pool| pool.node_ids.len() >= 2);
+        if let Some(pool) = vis
+            .selected_pool_id
+            .as_deref()
+            .and_then(|id| vis.node_pools.iter().find(|pool| pool.id == id))
+        {
+            vis.selected_node = Some(pool.preferred_node_id.clone());
+        } else {
+            vis.selected_pool_id = None;
         }
         let valid = vis
             .selected_node

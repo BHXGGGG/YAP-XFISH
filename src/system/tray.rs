@@ -497,13 +497,14 @@ pub async fn command_loop(
 }
 
 async fn apply_status(state: &AppState, running: bool) {
+    let profile = state.visible_profile().await;
+    let current_node = state.active_node_id(&profile, running).await;
     {
         let mut st = state.status.write().await;
         st.running = running;
         if running {
-            let p = state.profile.read().await;
-            st.mode = p.mode.clone();
-            st.current_node = p.selected_node.clone();
+            st.mode = profile.mode;
+            st.current_node = current_node;
         }
     }
     let st = state.status.read().await;

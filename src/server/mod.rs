@@ -12,7 +12,7 @@ use axum::{
     extract::Request,
     middleware::{self, Next},
     response::Response,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Router,
 };
 
@@ -67,6 +67,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/core/restart", post(handlers::core_restart))
         .route("/api/profile/select", post(handlers::select_node))
         .route("/api/profile/mode", post(handlers::set_mode))
+        .route("/api/node-pools", post(handlers::create_node_pool))
+        .route("/api/node-pools/:id", put(handlers::update_node_pool).delete(handlers::delete_node_pool))
+        .route("/api/node-pools/:id/select", post(handlers::select_node_pool))
         .route("/api/nodes/latency", post(handlers::test_all_latency))
         .route("/api/nodes/:id/latency", post(handlers::test_node_latency))
         .route("/api/nodes/:id/detour", post(handlers::set_node_detour))

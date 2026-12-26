@@ -119,8 +119,8 @@ impl CoreManager {
             return Err(anyhow!("Mihomo 未能启动控制 API: {fatal}").into());
         };
 
-        let selected = selected_proxy(profile);
-        if let Err(error) = api.select_proxy(renderer::NODE_GROUP, selected).await {
+        let selected = renderer::selected_proxy(profile);
+        if let Err(error) = api.select_proxy(renderer::NODE_GROUP, &selected).await {
             let _ = self.stop().await;
             restore_file(&self.inner.config_path, old_config.as_deref())?;
             restore_file(&provider_path, old_provider.as_deref())?;
@@ -207,8 +207,9 @@ impl CoreManager {
                 return Err(anyhow!("Mihomo 控制端口或密钥变化需要重启核心").into());
             }
             if applied.main == renderer::render(profile, app_cfg)? && applied.proxies == profile_proxies(profile)? {
-                if applied.selected_node != selected_proxy(profile) {
-                    self.select_node(selected_proxy(profile), app_cfg).await?;
+                let selected = renderer::selected_proxy(profile);
+                if applied.selected_node != selected {
+                    self.select_node(&selected, app_cfg).await?;
                 }
                 sync_system_proxy(app_cfg, applied.system_proxy)?;
                 self.remember_applied(profile, app_cfg).await?;
@@ -252,7 +253,9 @@ impl CoreManager {
             old_api.reload_config(&self.inner.config_path).await?;
             let version = self.wait_for_api(&old_api, Duration::from_secs(8)).await
                 .ok_or_else(|| anyhow!("Mihomo 配置重载后控制 API 未恢复"))?;
-            old_api.select_proxy(renderer::NODE_GROUP, selected_proxy(profile)).await?;
+            old_api
+                .select_proxy(renderer::NODE_GROUP, &renderer::selected_proxy(profile))
+                .await?;
             sync_system_proxy(app_cfg, old_applied.as_ref().is_some_and(|applied| applied.system_proxy))?;
             Ok::<_, anyhow::Error>(version)
         }.await;
@@ -345,12 +348,12 @@ impl CoreManager {
 
         if running {
             let api = self.applied_api(app_cfg).await?;
-            let selected = selected_proxy(profile);
+            let selected = renderer::selected_proxy(profile);
             let update = async {
                 if has_proxies {
                     api.update_provider(renderer::NODE_PROVIDER).await?;
                 }
-                api.select_proxy(renderer::NODE_GROUP, selected).await
+                api.select_proxy(renderer::NODE_GROUP, &selected).await
             }
             .await;
             if let Err(error) = update {
@@ -383,6 +386,31 @@ impl CoreManager {
             applied.selected_node = node_id.to_string();
         }
         Ok(())
+    }
+
+    pub async fn active_pool_node(
+        &self,
+        profile: &AppProfile,
+        app_cfg: &AppConfig,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(pool) = profile
+            .selected_pool_id
+            .as_deref()
+            .and_then(|id| profile.node_pools.iter().find(|pool| pool.id == id))
+        else {
+            return Ok(None);
+        };
+        let api = self.applied_api(app_cfg).await?;
+        let current = api
+            .proxy_now(&renderer::node_pool_group(&pool.id))
+            .await?;
+        Ok(profile
+            .nodes
+            .iter()
+            .find(|node| {
+                current == node.id || current == renderer::node_reference_group(&node.id)
+            })
+            .map(|node| node.id.clone()))
     }
 
     pub async fn version(&self, app_cfg: &AppConfig) -> Option<String> {
@@ -525,7 +553,7 @@ impl CoreManager {
         *self.inner.applied.lock().await = Some(AppliedConfig {
             proxies,
             main: renderer::render(profile, cfg)?,
-            selected_node: selected_proxy(profile).to_string(),
+            selected_node: renderer::selected_proxy(profile),
             port: cfg.clash_api_port,
             secret: cfg.api_secret.clone(),
             tun_enabled: cfg.enable_tun,
@@ -651,12 +679,6 @@ fn disable_tun_value(config: &mut Value) -> bool {
     tun.insert("strict-route".into(), json!(false));
     tun.remove("dns-hijack");
     true
-}
-
-fn selected_proxy(profile: &AppProfile) -> &str {
-    profile.selected_node.as_deref()
-        .filter(|id| profile.nodes.iter().any(|node| node.id == *id))
-        .unwrap_or("DIRECT")
 }
 
 fn profile_proxies(profile: &AppProfile) -> AppResult<Vec<Value>> {
@@ -939,7 +961,7 @@ mod tests {
         let exit = Node { id: "exit".into(), name: "exit".into(), kind: "http".into(), server: "127.0.0.2".into(), port: 23456, detour: Some("front".into()), ..Default::default() };
         let mut profile = AppProfile { nodes: vec![front, exit], rules: vec![RouteRule {
             id: "ports".into(), name: "ports".into(), r#type: "port".into(), payload: "18080,18081".into(), outbound: "exit".into(),
-        }], selected_node: None, mode: ProxyMode::Global };
+        }], selected_node: None, mode: ProxyMode::Global, ..Default::default() };
         let state = crate::app::AppState::new(cfg.clone(), profile.clone(), dir.clone());
         let result = async {
             state.core.start(&profile, &cfg).await?;
@@ -970,6 +992,172 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         result.unwrap();
         stopped.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires MIHOMO_TEST_BINARY pointing to a Mihomo executable"]
+    async fn node_pool_uses_the_first_healthy_member_in_saved_order() {
+        use crate::config::model::{Node, NodePool, ProxyMode};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = std::env::temp_dir().join(format!("mihomo-pool-test-{}", crate::app::gen_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let health_requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let health_requests_seen = health_requests.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_port = listener.local_addr().unwrap().port();
+        let failed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let failed_port = failed_listener.local_addr().unwrap().port();
+        let failed_requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let failed_requests_seen = failed_requests.clone();
+        let failed_server = tokio::spawn(async move {
+            while let Ok((stream, _)) = failed_listener.accept().await {
+                failed_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                drop(stream);
+            }
+        });
+        let health_server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let health_requests = health_requests.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    loop {
+                        let Ok(byte) = stream.read_u8().await else { return };
+                        request.push(byte);
+                        if request.ends_with(b"\r\n\r\n") {
+                            health_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let text = String::from_utf8_lossy(&request);
+                            if text.starts_with("CONNECT ") {
+                                if stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() { return; }
+                                request.clear();
+                            } else {
+                                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await;
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let port = || {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        };
+        let config = AppConfig {
+            core_binary: std::env::var_os("MIHOMO_TEST_BINARY").unwrap().into(),
+            data_dir: dir.clone(),
+            proxy_port: port(),
+            clash_api_port: port(),
+            api_secret: String::new(),
+            latency_test_url: format!("http://127.0.0.1:{healthy_port}/health"),
+            latency_timeout: 1_000,
+            system_proxy: false,
+            enable_tun: false,
+            ..Default::default()
+        };
+        let profile = AppProfile {
+            nodes: vec![
+                Node {
+                    id: "healthy".into(),
+                    name: "healthy".into(),
+                    kind: "http".into(),
+                    server: "127.0.0.1".into(),
+                    port: healthy_port,
+                    ..Default::default()
+                },
+                Node {
+                    id: "bad".into(),
+                    name: "bad".into(),
+                    kind: "http".into(),
+                    server: "127.0.0.1".into(),
+                    port: failed_port,
+                    ..Default::default()
+                },
+                Node {
+                    id: "backup1".into(),
+                    name: "backup1".into(),
+                    kind: "http".into(),
+                    server: "127.0.0.1".into(),
+                    port: healthy_port,
+                    ..Default::default()
+                },
+            ],
+            selected_node: Some("bad".into()),
+            selected_pool_id: None,
+            node_pools: vec![NodePool {
+                id: "pool1".into(),
+                name: "Failover test".into(),
+                node_ids: vec!["bad".into(), "backup1".into(), "healthy".into()],
+                preferred_node_id: "bad".into(),
+            }],
+            mode: ProxyMode::Global,
+            ..Default::default()
+        };
+        let mut selected_profile = profile.clone();
+        selected_profile.selected_pool_id = Some("pool1".into());
+        let provider = renderer::render_provider(&selected_profile).unwrap();
+        assert_eq!(
+            provider["proxies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|proxy| proxy["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["bad", "backup1", "healthy"]
+        );
+        assert_eq!(provider["proxies"][0]["port"], failed_port);
+        assert_eq!(provider["proxies"][1]["port"], healthy_port);
+        assert_eq!(provider["proxies"][2]["port"], healthy_port);
+        let state = std::sync::Arc::new(crate::app::AppState::new(
+            config.clone(),
+            profile.clone(),
+            dir.clone(),
+        ));
+        let result = async {
+            state.core.start(&profile, &config).await?;
+            let _ = crate::server::handlers::select_node_pool(
+                axum::extract::State(state.clone()),
+                axum::extract::Path("pool1".into()),
+            )
+            .await?;
+            let active_profile = state.visible_profile().await;
+            let api = MihomoApi::new(config.clash_api_port, config.api_secret.clone())?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if state.core.active_pool_node(&active_profile, &config).await?
+                    == Some("backup1".into())
+                {
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let pool = api.get_json("/proxies/YAP-POOL-pool1").await?;
+                    let provider = api.get_json("/providers/proxies/YAP-NODES").await?;
+                    anyhow::bail!(
+                        "Mihomo did not fail over in saved order; pool={pool}; provider={provider}; ports bad={failed_port} healthy={healthy_port}; failed_requests={}; health_requests={}",
+                        failed_requests_seen.load(std::sync::atomic::Ordering::Relaxed),
+                        health_requests_seen.load(std::sync::atomic::Ordering::Relaxed),
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            let pool = api.get_json("/proxies/YAP-POOL-pool1").await?;
+            anyhow::ensure!(pool["all"] == serde_json::json!(["bad", "backup1", "healthy"]));
+            anyhow::ensure!(pool["now"] == "backup1");
+            anyhow::ensure!(api.proxy_now(renderer::NODE_GROUP).await? == renderer::node_pool_group("pool1"));
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let stop_result = state.core.stop().await;
+        health_server.abort();
+        let _ = health_server.await;
+        failed_server.abort();
+        let _ = failed_server.await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        result.unwrap();
+        stop_result.unwrap();
     }
 
     #[tokio::test]

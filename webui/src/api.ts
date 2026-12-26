@@ -82,6 +82,13 @@ export const api = {
   coreStop: () => req('POST', '/api/core/stop'),
   coreRestart: () => req('POST', '/api/core/restart'),
   selectNode: (node_id: string) => req('POST', '/api/profile/select', { node_id }),
+  createNodePool: (pool: { name: string; node_ids: string[]; preferred_node_id: string }) =>
+    req('POST', '/api/node-pools', pool),
+  updateNodePool: (id: string, pool: { name: string; node_ids: string[]; preferred_node_id: string }) =>
+    req('PUT', '/api/node-pools/' + encodeURIComponent(id), pool),
+  deleteNodePool: (id: string) => req('DELETE', '/api/node-pools/' + encodeURIComponent(id)),
+  selectNodePool: (id: string) =>
+    req('POST', '/api/node-pools/' + encodeURIComponent(id) + '/select'),
   setMode: (mode: string) => req('POST', '/api/profile/mode', mode),
   subscriptions: () => req('GET', '/api/subscriptions'),
   addSubscription: (s: any) => req('POST', '/api/subscriptions', s),

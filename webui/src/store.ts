@@ -22,6 +22,8 @@ export const store = reactive({
   profile: {
     nodes: [] as any[],
     selected_node: null as string | null,
+    selected_pool_id: null as string | null,
+    node_pools: [] as any[],
     rules: [] as any[],
     mode: 'global',
   },

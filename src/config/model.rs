@@ -119,6 +119,18 @@ fn default_rule_type() -> String {
     "domain".into()
 }
 
+/// Ordered fallback group. The preferred node is tried first, followed by the
+/// remaining members in `node_ids` order.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NodePool {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub node_ids: Vec<String>,
+    #[serde(default)]
+    pub preferred_node_id: String,
+}
+
 /// 内部配置模型：节点列表 + 选中节点 + 规则 + 模式。
 /// 渲染为 Mihomo YAML 与本地 Proxy Provider 时再展开为具体内核结构。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -127,6 +139,11 @@ pub struct AppProfile {
     pub nodes: Vec<Node>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_node: Option<String>,
+    /// Active node pool. Missing in older profile.json files means direct-node mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_pool_id: Option<String>,
+    #[serde(default)]
+    pub node_pools: Vec<NodePool>,
     #[serde(default)]
     pub rules: Vec<RouteRule>,
     #[serde(default)]

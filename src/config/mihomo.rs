@@ -3,12 +3,13 @@ use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
 use crate::app::AppConfig;
-use crate::config::model::{AppProfile, Node, ProxyMode, RouteRule};
+use crate::config::model::{AppProfile, Node, NodePool, ProxyMode, RouteRule};
 
 pub const NODE_PROVIDER: &str = "YAP-NODES";
 pub const NODE_GROUP: &str = "YAP-PROXY";
 pub const NODE_PROVIDER_PATH: &str = "providers/nodes.yaml";
 pub const TUN_DEVICE: &str = "YAP-XFISH";
+const NODE_POOL_CHECK_INTERVAL_SECS: u64 = 30;
 
 /// Render the application profile to Mihomo's main YAML data model.
 pub fn render(profile: &AppProfile, cfg: &AppConfig) -> Result<Value> {
@@ -18,6 +19,13 @@ pub fn render(profile: &AppProfile, cfg: &AppConfig) -> Result<Value> {
     let dns_mode = cfg.tun_dns_mode.trim().to_ascii_lowercase();
     if !matches!(dns_mode.as_str(), "native" | "hijack") {
         bail!("不支持的 TUN DNS 接管模式: {dns_mode}");
+    }
+    let mut pool_ids = HashSet::with_capacity(profile.node_pools.len());
+    for pool in &profile.node_pools {
+        if !pool_ids.insert(pool.id.as_str()) {
+            bail!("节点池 ID 重复: {}", pool.id);
+        }
+        ordered_pool_node_ids(pool, profile)?;
     }
 
     let mut rules = Vec::new();
@@ -72,14 +80,33 @@ pub fn render(profile: &AppProfile, cfg: &AppConfig) -> Result<Value> {
     }
     for node in &profile.nodes {
         if referenced.contains(&node.id) {
-            let filter: String = node.id.chars().flat_map(|ch| {
-                if "\\.^$|?*+()[]{}".contains(ch) { vec!['\\', ch] } else { vec![ch] }
-            }).collect();
             groups.push(json!({
-                "name": reference_group(&node.id), "type": "select",
-                "use": [NODE_PROVIDER], "filter": format!("^{filter}$"), "hidden": true
+                "name": node_reference_group(&node.id), "type": "select",
+                "use": [NODE_PROVIDER],
+                "filter": exact_name_filter(std::iter::once(node.id.as_str())),
+                "hidden": true
             }));
         }
+    }
+    let active_pool = profile
+        .selected_pool_id
+        .as_deref()
+        .and_then(|id| profile.node_pools.iter().find(|pool| pool.id == id));
+    if let Some(pool) = active_pool {
+        let node_ids = ordered_pool_node_ids(pool, profile)?;
+        groups.push(json!({
+            "name": node_pool_group(&pool.id),
+            "type": "fallback",
+            "use": [NODE_PROVIDER],
+            "filter": exact_name_filter(node_ids.iter().map(String::as_str)),
+            "url": cfg.latency_test_url,
+            "interval": NODE_POOL_CHECK_INTERVAL_SECS,
+            "timeout": cfg.latency_timeout,
+        }));
+        groups[0]["proxies"]
+            .as_array_mut()
+            .expect("the main proxy group always has a proxies list")
+            .push(json!(node_pool_group(&pool.id)));
     }
 
     Ok(json!({
@@ -112,13 +139,34 @@ pub fn render(profile: &AppProfile, cfg: &AppConfig) -> Result<Value> {
 pub fn render_provider(profile: &AppProfile) -> Result<Value> {
     let mut ids = HashSet::with_capacity(profile.nodes.len());
     let mut proxies = Vec::with_capacity(profile.nodes.len());
-    for node in &profile.nodes {
+    let mut ordered_nodes = Vec::with_capacity(profile.nodes.len());
+    let mut ordered_ids = HashSet::with_capacity(profile.nodes.len());
+    if let Some(pool) = profile
+        .selected_pool_id
+        .as_deref()
+        .and_then(|id| profile.node_pools.iter().find(|pool| pool.id == id))
+    {
+        for id in ordered_pool_node_ids(pool, profile)? {
+            if ordered_ids.insert(id.clone()) {
+                if let Some(node) = profile.nodes.iter().find(|node| node.id == id) {
+                    ordered_nodes.push(node);
+                }
+            }
+        }
+    }
+    ordered_nodes.extend(
+        profile
+            .nodes
+            .iter()
+            .filter(|node| !ordered_ids.contains(&node.id)),
+    );
+    for node in ordered_nodes {
         if !ids.insert(node.id.as_str()) {
             bail!("节点 ID 重复，无法生成 Mihomo Provider: {}", node.id);
         }
         let mut proxy = node_to_proxy(node, profile)?;
         if let Some(detour) = proxy.get("dialer-proxy").and_then(Value::as_str) {
-            proxy["dialer-proxy"] = json!(reference_group(detour));
+            proxy["dialer-proxy"] = json!(node_reference_group(detour));
         }
         proxies.push(proxy);
     }
@@ -199,8 +247,95 @@ pub fn node_to_proxy(node: &Node, profile: &AppProfile) -> Result<Value> {
     Ok(proxy)
 }
 
-fn reference_group(id: &str) -> String {
+pub fn node_reference_group(id: &str) -> String {
     format!("YAP-NODE-{id}")
+}
+
+pub fn node_pool_group(id: &str) -> String {
+    format!("YAP-POOL-{id}")
+}
+
+fn exact_name_filter<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    let alternatives = ids
+        .into_iter()
+        .map(|id| {
+            id.chars()
+                .flat_map(|ch| {
+                    if "\\.^$|?*+()[]{}".contains(ch) {
+                        vec!['\\', ch]
+                    } else {
+                        vec![ch]
+                    }
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    format!("^({alternatives})$")
+}
+
+/// The proxy selectable in Mihomo's main group: a saved pool when active,
+/// otherwise the legacy selected node.
+pub fn selected_proxy(profile: &AppProfile) -> String {
+    if let Some(pool) = profile
+        .selected_pool_id
+        .as_deref()
+        .and_then(|id| profile.node_pools.iter().find(|pool| pool.id == id))
+    {
+        if ordered_pool_node_ids(pool, profile).is_ok() {
+            return node_pool_group(&pool.id);
+        }
+    }
+    profile
+        .selected_node
+        .as_deref()
+        .filter(|id| profile.nodes.iter().any(|node| node.id == *id))
+        .unwrap_or("DIRECT")
+        .to_string()
+}
+
+fn ordered_pool_node_ids(pool: &NodePool, profile: &AppProfile) -> Result<Vec<String>> {
+    if pool.id.trim().is_empty() {
+        bail!("节点池 ID 不能为空");
+    }
+    if !pool
+        .id
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    {
+        bail!("节点池 ID 只能包含英文字母、数字、连字符和下划线");
+    }
+    if pool.name.trim().is_empty() {
+        bail!("节点池名称不能为空");
+    }
+    if pool.node_ids.len() < 2 {
+        bail!("节点池「{}」至少需要两个节点", pool.name);
+    }
+    let mut unique = HashSet::with_capacity(pool.node_ids.len());
+    for id in &pool.node_ids {
+        if !unique.insert(id) {
+            bail!("节点池「{}」包含重复节点", pool.name);
+        }
+        if !profile.nodes.iter().any(|node| node.id == *id) {
+            bail!("节点池「{}」引用了不存在的节点: {id}", pool.name);
+        }
+    }
+    if !pool
+        .node_ids
+        .iter()
+        .any(|id| id == &pool.preferred_node_id)
+    {
+        bail!("节点池「{}」的首选节点必须属于该节点池", pool.name);
+    }
+    let mut ordered = Vec::with_capacity(pool.node_ids.len());
+    ordered.push(pool.preferred_node_id.clone());
+    ordered.extend(
+        pool.node_ids
+            .iter()
+            .filter(|id| id.as_str() != pool.preferred_node_id)
+            .cloned(),
+    );
+    Ok(ordered)
 }
 
 pub fn detour_target<'a>(node: &Node, nodes: &'a [Node]) -> Option<&'a Node> {
@@ -587,7 +722,7 @@ fn render_rule(rule: &RouteRule, profile: &AppProfile) -> Result<Vec<Value>> {
         "direct" => "DIRECT".to_string(),
         "block" | "reject" => "REJECT".to_string(),
         "proxy" | "yap-proxy" => NODE_GROUP.to_string(),
-        id if profile.nodes.iter().any(|node| node.id == id) => reference_group(id),
+        id if profile.nodes.iter().any(|node| node.id == id) => node_reference_group(id),
         other => bail!("规则 {} 指向不存在的节点或出站: {other}", rule.name),
     };
     let kind = match kind.as_str() {
@@ -785,6 +920,62 @@ mod tests {
     }
 
     #[test]
+    fn selected_node_pool_renders_ordered_mihomo_fallback_group() {
+        let profile = AppProfile {
+            nodes: vec![node("a"), node("b"), node("c")],
+            selected_node: Some("b".into()),
+            selected_pool_id: Some("pool1".into()),
+            node_pools: vec![NodePool {
+                id: "pool1".into(),
+                name: "主用与备用".into(),
+                node_ids: vec!["a".into(), "b".into(), "c".into()],
+                preferred_node_id: "b".into(),
+            }],
+            ..Default::default()
+        };
+        let cfg = render(&profile, &AppConfig::default()).unwrap();
+        let groups = cfg["proxy-groups"].as_array().unwrap();
+        let main = &groups[0];
+        let pool = groups
+            .iter()
+            .find(|group| group["name"] == node_pool_group("pool1"))
+            .unwrap();
+
+        assert_eq!(selected_proxy(&profile), node_pool_group("pool1"));
+        assert_eq!(main["proxies"], json!(["DIRECT", "YAP-POOL-pool1"]));
+        assert_eq!(pool["type"], "fallback");
+        assert_eq!(pool["use"], json!([NODE_PROVIDER]));
+        assert_eq!(pool["filter"], "^(b|a|c)$");
+        assert_eq!(pool["url"], AppConfig::default().latency_test_url);
+        assert_eq!(pool["interval"], NODE_POOL_CHECK_INTERVAL_SECS);
+        assert_eq!(pool["timeout"], AppConfig::default().latency_timeout);
+        let provider = render_provider(&profile).unwrap();
+        assert_eq!(
+            provider["proxies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|proxy| proxy["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["b", "a", "c"]
+        );
+    }
+
+    #[test]
+    fn old_profiles_without_node_pool_fields_keep_direct_selection() {
+        let profile: AppProfile = serde_json::from_value(json!({
+            "nodes": [node("legacy")],
+            "selected_node": "legacy",
+            "rules": [],
+            "mode": "global"
+        }))
+        .unwrap();
+        assert!(profile.node_pools.is_empty());
+        assert!(profile.selected_pool_id.is_none());
+        assert_eq!(selected_proxy(&profile), "legacy");
+    }
+
+    #[test]
     fn converted_nodes_keep_udp_and_native_nodes_keep_their_settings() {
         let profile = AppProfile::default();
         for kind in ["shadowsocks", "socks", "vmess", "vless", "trojan", "anytls"] {
@@ -879,7 +1070,7 @@ mod tests {
             assert_eq!(cfg["rules"][0], "DST-PORT,80,YAP-NODE-n.1");
             assert_eq!(cfg["rules"][1], "DST-PORT,443,YAP-NODE-n.1");
             assert_eq!(cfg["rules"][2], "DST-PORT,8000-8010,YAP-NODE-n.1");
-            assert_eq!(cfg["proxy-groups"][1]["filter"], "^n\\.1$");
+            assert_eq!(cfg["proxy-groups"][1]["filter"], "^(n\\.1)$");
             assert_eq!(cfg["rules"].as_array().unwrap().last().unwrap(),
                 if mode == ProxyMode::Direct { "MATCH,DIRECT" } else { "MATCH,YAP-PROXY" });
         }
